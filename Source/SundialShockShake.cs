@@ -6,8 +6,8 @@ namespace ProjectSundial
 {
     internal sealed class SundialShockShake : MonoBehaviour
     {
-        private const float DefaultDuration = 1.05f;
-        private const float DefaultPeakAngle = 1.6f;
+        private const float DefaultDuration = 1.8f;
+        private const float DefaultPeakAngle = 3.6f;
         private static SundialShockShake active;
         private readonly Dictionary<Camera, Quaternion> rotations = new Dictionary<Camera, Quaternion>();
         private float start;

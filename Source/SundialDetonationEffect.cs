@@ -20,8 +20,9 @@ namespace ProjectSundial
         // The ground shock front travels this many times the blast radius before it fades.
         private const float ShockRangeScale = 3.0f;
 
-        // The vacuum burst was tuned when visualRadius was 8500 m; keep that size now that it is larger.
-        private const float VacuumSizeScale = 8500f / 12000f;
+        // The vacuum burst was tuned when visualRadius was 8500 m. It is now about 2.8x that, so the
+        // explosion in space reads as much bigger than the one in air.
+        private const float VacuumSizeScale = 2f;
 
         // Cloud height above the burst in stock Kerbin conditions.
         private const float KerbinCloudTop = 11000f;
@@ -37,7 +38,7 @@ namespace ProjectSundial
         private const int VacuumStreaks = 56;
         private const int VacuumWisps = 14;
         private const int VacuumParticles = VacuumStreaks + VacuumWisps;
-        private const int BurstQuadCapacity = VacuumParticles + 6;
+        private const int BurstQuadCapacity = VacuumParticles + 6 + SundialSpaceExtras.QuadsNeeded;
         private const float VacuumRingTime = 9f;
         private const float VacuumSecondRingTime = 11f;
         // How much farther the vacuum rings travel than the debris shell, and how long the burst object lives.
@@ -70,8 +71,10 @@ namespace ProjectSundial
         private float veilAlpha;
         private Light waveLight;
         private SundialHeatHaze haze;
+        // The one effect that is lifting the ambient light. Two doing it at once would each take
+        // the other's lifted colour for the original and leave the scene brightened.
+        private static SundialDetonationEffect ambientOwner;
         private Color ambientBefore;
-        private bool ambientApplied;
 
         private Light flash;
         private Transform fireballCore;
@@ -87,28 +90,73 @@ namespace ProjectSundial
         private SundialCloudMesh cloud;
         private SundialFireballGlow glow;
         private Material glowMaterial;
-        private Texture2D glowTexture;
         private Vector4[] distribution;
         private SundialShockFront shockFront;
         private Material cloudMaterial;
         private SundialBurstQuads burst;
+        private SundialPlasmaShell plasma;
+        private SundialPlasmaShell condensation;
+        private SundialPlasmaShell airShock;
+        private SundialLensFlare flare;
+        private bool showLensFlare;
+        private SundialBlastSound sound;
+        private SundialAirExtras airExtras;
+        private SundialSpaceExtras spaceExtras;
+        private Material extraDustMaterial;
+        private float detail = 1f;
+        private Vector3[] streakDirections;
         private Material burstMaterial;
-        private Texture2D burstTexture;
         private float groundDrop;
+        private double groundAltitude;
+        private float airburst;
+        private float shockRange;
+        private bool groundRing;
         private bool lightsAtmosphere;
         private bool shaken;
+        private SundialBlast raised;
+
+        // How much of the usual mushroom cloud to show: it fades away while a replacement grows.
+        private float MushroomStrength()
+        {
+            return raised != null && raised.MushroomReplaced
+                ? 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 14f) / 14f))
+                : 1f;
+        }
+
+        private void Awake()
+        {
+            // OnGUI only draws, so Unity's layout pass for it is not needed.
+            useGUILayout = false;
+        }
 
         internal static bool IsVacuum(CelestialBody body, double altitude)
         {
             return body == null || !body.atmosphere || altitude >= body.atmosphereDepth;
         }
 
-        internal static SundialDetonationEffect Spawn(Vector3 center, CelestialBody body, float visualRadius, float fireballRadius)
+        internal static SundialDetonationEffect Spawn(Vector3 center, CelestialBody body, float visualRadius, float fireballRadius,
+            bool lensFlare = true, bool blastSound = true, float detail = 1f)
         {
             if (body == null)
                 return null;
 
             var root = new GameObject("Project Sundial detonation");
+            try
+            {
+                return Build(root, center, body, visualRadius, fireballRadius, lensFlare, blastSound, detail);
+            }
+            catch
+            {
+                // Do not leave a half-built effect behind to fail again every frame.
+                root.SetActive(false);
+                Destroy(root);
+                throw;
+            }
+        }
+
+        private static SundialDetonationEffect Build(GameObject root, Vector3 center, CelestialBody body,
+            float visualRadius, float fireballRadius, bool lensFlare, bool blastSound, float detail)
+        {
             var effect = root.AddComponent<SundialDetonationEffect>();
             effect.body = body;
             effect.latitude = body.GetLatitude(center);
@@ -117,19 +165,76 @@ namespace ProjectSundial
             effect.inAtmosphere = !IsVacuum(body, effect.altitude);
             effect.visualRadius = Mathf.Max(100f, visualRadius);
             effect.fireballRadius = Mathf.Max(1f, fireballRadius);
+            effect.showLensFlare = lensFlare;
+            effect.detail = Mathf.Clamp(detail, 0.2f, 1f);
             if (effect.inAtmosphere)
+            {
                 effect.cloudTopRise = (float)System.Math.Min(KerbinCloudTop, 0.9d * (body.atmosphereDepth - effect.altitude));
-            else if (body.atmosphere && effect.altitude < 4d * body.atmosphereDepth)
+                effect.MeasureGround();
+
+                // A burst well clear of the ground makes no dust stem or foot, so the cloud is drawn as
+                // an airburst: a round fireball, no stem, an open vortex ring, a condensation shell and the shock wave on the ground below.
+                float clearance = effect.groundDrop - 0.4f * effect.fireballRadius;
+                effect.airburst = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(clearance / (1.6f * effect.fireballRadius)));
+
+                // The ring forms closer to the burst, so it stays joined to the fireball.
+                effect.cloudTopRise *= 1f - 0.5f * effect.airburst;
+            }
+            else if (body.atmosphere ? effect.altitude < 4d * body.atmosphereDepth : effect.altitude < 1d * effect.visualRadius * VacuumSizeScale)
             {
                 // The flash lights the air and ground below the burst: remember how far down that is.
-                double ground = System.Math.Max(0d, body.TerrainAltitude(effect.latitude, effect.longitude, false));
-                effect.groundDrop = (float)System.Math.Max(0d, effect.altitude - ground);
+                effect.MeasureGround();
                 effect.lightsAtmosphere = effect.groundDrop > 0f;
             }
             effect.UpdateAnchor();
             effect.InitializeVisuals();
+            if (blastSound && effect.inAtmosphere)
+                effect.StartSound();
             effect.RenderFrame();
+            if (effect.inAtmosphere && effect.shockRange > 0f)
+            {
+                var blast = new SundialBlast
+                {
+                    Airburst = effect.airburst,
+                    GroundAltitude = effect.groundAltitude,
+                    Body = body,
+                    Latitude = effect.latitude,
+                    Longitude = effect.longitude,
+                    Altitude = effect.altitude,
+                    Range = effect.shockRange,
+                    Duration = SundialShockFront.Duration,
+                    Exponent = SundialShockFront.Exponent
+                };
+                effect.raised = blast;
+                SundialBlastEvents.Raise(blast);
+            }
             return effect;
+        }
+
+        // Works out how far the camera is from the burst and how much air is around it, then sets up
+        // the sound. Only a burst in the atmosphere has any; the sound is silent for a camera in space.
+        private void StartSound()
+        {
+            var flightCamera = FlightCamera.fetch;
+            Camera camera = flightCamera != null ? flightCamera.mainCamera : Camera.main;
+            if (camera == null)
+                return;
+
+            Vector3 cameraPosition = camera.transform.position;
+            float distance = Vector3.Distance(cameraPosition, transform.position);
+            double cameraAltitude = body.GetAltitude(cameraPosition);
+            float depth = (float)body.atmosphereDepth;
+            float heightFactor = depth > 0f
+                ? 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(((float)cameraAltitude / depth - 0.6f) / 0.4f))
+                : 0f;
+            sound = new SundialBlastSound(airburst > 0.5f, distance, heightFactor, visualRadius);
+        }
+
+        // How far the terrain lies below the burst, and its height above sea level.
+        private void MeasureGround()
+        {
+            groundAltitude = System.Math.Max(0d, body.TerrainAltitude(latitude, longitude, false));
+            groundDrop = (float)System.Math.Max(0d, altitude - groundAltitude);
         }
 
         private void UpdateAnchor()
@@ -147,10 +252,13 @@ namespace ProjectSundial
             flash.range = Mathf.Min(12000f, visualRadius);
             flash.shadows = LightShadows.None;
 
+            if (showLensFlare)
+                flare = new SundialLensFlare(!inAtmosphere);
+
             if (inAtmosphere)
                 InitializeFireballCore();
 
-            Shader shader = FindShader();
+            Shader shader = FindShader(ShaderNames);
             if (shader == null)
             {
                 Debug.LogWarning("[ProjectSundial] No usable transparency shader found; smoke and shock fronts are unavailable.");
@@ -161,10 +269,16 @@ namespace ProjectSundial
             {
                 // Additive blending makes the flash, rings and streaks glow; fall back to plain alpha.
                 Shader additive = FindShader(AdditiveShaderNames) ?? shader;
-                burstTexture = SundialBurstQuads.CreateAtlas();
-                burstMaterial = new Material(additive) { mainTexture = burstTexture };
+                burstMaterial = new Material(additive) { mainTexture = SundialBurstQuads.SharedAtlas() };
                 burst = new SundialBurstQuads(transform, burstMaterial, BurstQuadCapacity);
+                plasma = new SundialPlasmaShell(transform, burstMaterial, SundialBurstQuads.SolidUv);
+                spaceExtras = new SundialSpaceExtras(detail);
                 InitializeDistribution(VacuumParticles);
+
+                // The streak directions never change, so work them out once.
+                streakDirections = new Vector3[VacuumParticles];
+                for (int i = 0; i < VacuumParticles; i++)
+                    streakDirections[i] = SphereDirection(distribution[i]);
                 return;
             }
 
@@ -176,11 +290,27 @@ namespace ProjectSundial
             waveLight.type = LightType.Point;
             waveLight.shadows = LightShadows.None;
             waveLight.enabled = false;
-            glowTexture = CreateGlowTexture();
-            glowMaterial = new Material(shader) { mainTexture = glowTexture };
+            if (airburst > 0.05f)
+            {
+                condensation = new SundialPlasmaShell(transform, cloudMaterial, new Vector2(0.5f, 0.5f));
+                airShock = new SundialPlasmaShell(transform, cloudMaterial, new Vector2(0.5f, 0.5f));
+            }
+            glowMaterial = new Material(shader) { mainTexture = SharedGlowTexture() };
             glow = new SundialFireballGlow(transform, glowMaterial, FirePuffs);
             InitializeCloud();
-            shockFront = new SundialShockFront(transform, cloudMaterial, body.Radius + altitude, visualRadius * ShockRangeScale);
+            // The blast wave is a sphere; the ring on the ground is where it meets the terrain below,
+            // and is left out when the ground is beyond its reach.
+            shockRange = visualRadius * ShockRangeScale;
+            groundRing = groundDrop < shockRange * 0.9f;
+            shockFront = new SundialShockFront(transform, cloudMaterial, body.Radius + groundAltitude, shockRange, groundDrop);
+
+            // Extra effects: glowing crater and ejecta, dust skirt, Mach stem and the like.
+            Shader extraAdditive = FindShader(AdditiveShaderNames) ?? shader;
+            Texture2D atlas = SundialBurstQuads.SharedAtlas();
+            burstMaterial = new Material(extraAdditive) { mainTexture = atlas };
+            extraDustMaterial = new Material(shader) { mainTexture = atlas };
+            airExtras = new SundialAirExtras(transform, burstMaterial, extraDustMaterial, cloudMaterial, shockFront,
+                shockRange, fireballRadius, visualRadius, groundDrop, airburst, detail, body, latitude, longitude);
         }
 
         private void InitializeFireballCore()
@@ -254,12 +384,14 @@ namespace ProjectSundial
                     fireballMottle[y * width + x] = Mathf.Clamp01(0.45f * coarse + 0.20f * detail + 0.45f * vein);
                 }
             }
-            texture.wrapMode = TextureWrapMode.Clamp;
+            texture.wrapModeU = TextureWrapMode.Repeat;
+            texture.wrapModeV = TextureWrapMode.Clamp;
             return texture;
         }
 
         private void AnimateFireballSurface(float cooling, float handoff)
         {
+            // Reshaped every frame so the surface moves smoothly; the colours below update less often.
             for (int i = 0; i < fireballSphere.Length; i++)
             {
                 Vector3 vertex = fireballSphere[i];
@@ -267,7 +399,7 @@ namespace ProjectSundial
                 fireballVertices[i] = vertex * variation;
             }
             fireballMesh.vertices = fireballVertices;
-            fireballMesh.RecalculateBounds();
+            fireballMesh.bounds = new Bounds(Vector3.zero, Vector3.one * 1.6f);
 
             int step = Mathf.FloorToInt(age * 12f);
             if (step == fireballColorStep)
@@ -315,7 +447,8 @@ namespace ProjectSundial
         private float FireballCenterHeight(float radius, float capCenter, float handoff)
         {
             float lift = Mathf.SmoothStep(0.06f, 0.30f, Mathf.Clamp01(age / FireballPeakTime));
-            return Mathf.Lerp(radius * lift, capCenter, handoff);
+            // In an airburst the ball stays centred on the burst instead of lifting off the ground.
+            return Mathf.Lerp(radius * lift * (1f - 0.7f * airburst), capCenter, handoff);
         }
 
         private void RenderFireballCore()
@@ -337,7 +470,15 @@ namespace ProjectSundial
             float height = Mathf.Lerp(1.80f * radius, 0.54f * cap.Radius, handoff) * collapse;
             fireballCore.localPosition = Vector3.up * rise;
             fireballCore.localScale = new Vector3(width, height, width);
-            AnimateFireballSurface(FireballCooling(), handoff);
+            if (fireballTexture != null)
+            {
+                // Slide the texture around the ball every frame, so the colours keep moving smoothly
+                // between the (less frequent) texture updates.
+                fireballMaterial.mainTextureOffset = new Vector2(age * 0.012f, 0f);
+            }
+            // The map view does not show the ball, so its surface is left as it is there.
+            if (!MapView.MapIsEnabled)
+                AnimateFireballSurface(FireballCooling(), handoff);
         }
 
         private float FireballToCloudBlend()
@@ -365,17 +506,11 @@ namespace ProjectSundial
             return new CloudCap { Top = top, Radius = radius, Depth = depth };
         }
 
+        // Only a burst in the atmosphere has a fireball.
         private float FireballVisualRadius()
         {
-            float peakRadius = inAtmosphere ? fireballRadius : fireballRadius * 0.11f;
-            float timeToPeak = inAtmosphere ? FireballPeakTime : 2.5f;
-            float expansion = 1f - Mathf.Pow(1f - Mathf.Clamp01(age / timeToPeak), 2.4f);
-            return Mathf.Lerp(peakRadius * 0.015f, peakRadius, expansion);
-        }
-
-        private static Shader FindShader()
-        {
-            return FindShader(ShaderNames);
+            float expansion = 1f - Mathf.Pow(1f - Mathf.Clamp01(age / FireballPeakTime), 2.4f);
+            return Mathf.Lerp(fireballRadius * 0.015f, fireballRadius, expansion);
         }
 
         private static Shader FindShader(string[] names)
@@ -392,8 +527,9 @@ namespace ProjectSundial
 
         private void InitializeCloud()
         {
-            int capacity = FirePuffs + ColumnPuffs + CapPuffs + CrownPuffs + UndersidePuffs + DustPuffs;
-            cloud = new SundialCloudMesh(transform, cloudMaterial, capacity - FirePuffs);
+            // Room for the ring of an airburst as well as the mushroom, so a burst between the two can show both.
+            int capacity = FirePuffs + ColumnPuffs + CapPuffs + CrownPuffs + UndersidePuffs + DustPuffs + CapPuffs + CrownPuffs;
+            cloud = new SundialCloudMesh(transform, cloudMaterial, capacity - FirePuffs, detail);
             InitializeDistribution(capacity);
         }
 
@@ -408,7 +544,16 @@ namespace ProjectSundial
                     Mathf.Cos(angle), (float)random.NextDouble(),
                     Mathf.Sin(angle), (float)random.NextDouble());
             }
+        }
 
+        // The glow texture is the same for every burst, so it is made once and kept.
+        private static Texture2D sharedGlowTexture;
+
+        private static Texture2D SharedGlowTexture()
+        {
+            if (sharedGlowTexture == null)
+                sharedGlowTexture = CreateGlowTexture();
+            return sharedGlowTexture;
         }
 
         private static Texture2D CreateGlowTexture()
@@ -472,14 +617,17 @@ namespace ProjectSundial
             var manager = CameraManager.Instance;
             bool flightView = camera != null && manager != null && manager.currentCameraMode == CameraManager.CameraMode.Flight;
             UpdateFlashVeil(eye, flightView);
+            if (flare != null)
+                flare.Update(camera, transform.position, inAtmosphere ? null : body, age, flightView);
 
             Vector3 right = camera != null ? transform.InverseTransformDirection(camera.transform.right) : Vector3.right;
             Vector3 up = camera != null ? transform.InverseTransformDirection(camera.transform.up) : Vector3.up;
             if (!inAtmosphere)
             {
-                if (burst != null)
+                if (burst != null && !MapView.MapIsEnabled)
                     RenderVacuumBurst(eye, right, up);
-                if (flightView && !shaken)
+                // Only with the flash itself, not on coming back from the map long afterwards.
+                if (flightView && !shaken && age < 1f)
                     JoltCamera(eye);
                 return;
             }
@@ -487,11 +635,75 @@ namespace ProjectSundial
             if (glow == null)
                 return;
 
+            if (sound != null)
+                sound.Update(age, transform);
+
+            // The map view does not show the effect, so none of its meshes need updating there.
+            if (MapView.MapIsEnabled)
+            {
+                if (waveLight != null)
+                    waveLight.enabled = false;
+                return;
+            }
+
             glow.Draw(RenderFireball(), eye, right, up);
-            cloud.Draw(RenderAtmosphericCloud(0), eye, LocalSunDirection());
-            shockFront.Draw(age, eye, flightView);
+            // Culling by the camera's view only makes sense in the normal flight camera (not IVA or map).
+            cloud.Draw(RenderAtmosphericCloud(0), eye, LocalSunDirection(), flightView ? camera : null);
+            shockFront.Draw(groundRing ? age : -1f, eye, flightView);
             UpdateHaze(eye);
             UpdateWaveLight(eye);
+            UpdateCondensation(eye);
+            UpdateAirShock(eye);
+            if (!groundRing && flightView && !shaken)
+                ShakeAsAirShockPasses(eye);
+            if (airExtras != null)
+            {
+                CloudCap extraCap = GetCloudCap();
+                airExtras.Draw(age, eye, right, up, extraCap.Top, extraCap.Radius, extraCap.Depth, MushroomStrength());
+            }
+        }
+
+        // The blast wave in the air: a faint, pale sphere that races out from the burst on the same
+        // timing as the wave on the ground, thinning as it spreads.
+        private void UpdateAirShock(Vector3 eye)
+        {
+            if (airShock == null)
+                return;
+
+            float progress = Mathf.Clamp01(age / SundialShockFront.Duration);
+            float radius = Mathf.Max(fireballRadius * 1.1f, shockRange * Mathf.Pow(progress, SundialShockFront.Exponent));
+            float alpha = 0.34f * airburst * Mathf.Clamp01(age * 2f)
+                * (1f - Mathf.SmoothStep(0.04f, 0.75f, progress));
+            airShock.Draw(radius, alpha, eye, age, new Color(0.84f, 0.90f, 1f), new Color(1f, 1f, 1f));
+        }
+
+        // Normally the ground ring shakes the camera as it passes. A burst too high for the ground
+        // to be within reach has no ring, so shake when the wave in the air crosses the camera.
+        private void ShakeAsAirShockPasses(Vector3 eye)
+        {
+            float distance = eye.magnitude;
+            float now = shockRange * Mathf.Pow(Mathf.Clamp01(age / SundialShockFront.Duration), SundialShockFront.Exponent);
+            float before = shockRange * Mathf.Pow(
+                Mathf.Clamp01((age - Time.deltaTime) / SundialShockFront.Duration), SundialShockFront.Exponent);
+            if (distance <= before || distance > now)
+                return;
+
+            shaken = true;
+            SundialShockShake.Play(Mathf.Lerp(0.92f, 0.38f, distance / shockRange));
+        }
+
+        // A pale shell of water vapour that swells around an airburst as the blast wave cools the air,
+        // then thins out. A burst on the ground has none.
+        private void UpdateCondensation(Vector3 eye)
+        {
+            if (condensation == null)
+                return;
+
+            float grow = 1f - Mathf.Pow(1f - Mathf.Clamp01(age / 12f), 2.2f);
+            float radius = fireballRadius * Mathf.Lerp(0.9f, 2.6f, grow);
+            float alpha = 0.55f * airburst * Mathf.Clamp01(age / 0.3f)
+                * (1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 6f) / 26f)));
+            condensation.Draw(radius, alpha, eye, age, new Color(0.93f, 0.95f, 1f), new Color(1f, 0.97f, 0.90f));
         }
 
         // A shimmering shell of hot air that follows the fireball and fades as it cools.
@@ -556,20 +768,27 @@ namespace ProjectSundial
             if (RenderSettings.ambientMode != UnityEngine.Rendering.AmbientMode.Flat)
                 return;
 
-            if (!ambientApplied)
+            if (ambientOwner == null)
+            {
+                ambientOwner = this;
                 ambientBefore = RenderSettings.ambientLight;
+            }
+            else if (ambientOwner != this)
+            {
+                return;
+            }
+
             Color flashColor = inAtmosphere ? new Color(1f, 0.90f, 0.72f) : new Color(0.80f, 0.88f, 1f);
             RenderSettings.ambientLight = Color.Lerp(ambientBefore, flashColor, 0.5f * pulse);
-            ambientApplied = true;
         }
 
         private void RestoreAmbient()
         {
-            if (!ambientApplied)
+            if (ambientOwner != this)
                 return;
 
             RenderSettings.ambientLight = ambientBefore;
-            ambientApplied = false;
+            ambientOwner = null;
         }
 
         // There is no air to carry a shock wave, so this is only a brief jolt from the flash,
@@ -578,7 +797,7 @@ namespace ProjectSundial
         {
             shaken = true;
             float closeness = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(eye.magnitude / (visualRadius * VacuumSizeScale * 3f)));
-            SundialShockShake.Play(0.55f * closeness, 0.7f, 1.2f);
+            SundialShockShake.Play(0.85f * closeness, 1.2f, 2.8f);
         }
 
         private Vector3 LocalSunDirection()
@@ -614,20 +833,35 @@ namespace ProjectSundial
             // Everyone in flight view sees a faint tint across the sky, however far away.
             float sky = (inAtmosphere ? 0.22f : 0.10f) * SkyPulse();
             veilAlpha = Mathf.Max(close, sky);
+
+            // A flash in space leaves a lingering blue-white afterglow while the eye recovers.
+            if (!inAtmosphere)
+            {
+                float wide = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(eye.magnitude / (visualRadius * VacuumSizeScale * 6f)));
+                float afterglow = 0.30f * wide * Mathf.Clamp01(age / 0.1f)
+                    * (1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 0.4f) / 7f)));
+                veilAlpha = Mathf.Max(veilAlpha, afterglow);
+            }
         }
 
         private void OnGUI()
         {
-            if (veilAlpha <= 0.01f || Event.current.type != EventType.Repaint)
+            if (Event.current.type != EventType.Repaint)
                 return;
 
-            Color previous = GUI.color;
-            GUI.depth = -1000;
-            GUI.color = inAtmosphere
-                ? new Color(1f, 0.97f, 0.88f, veilAlpha)
-                : new Color(0.88f, 0.93f, 1f, veilAlpha);
-            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
-            GUI.color = previous;
+            if (veilAlpha > 0.01f)
+            {
+                Color previous = GUI.color;
+                GUI.depth = -1000;
+                GUI.color = inAtmosphere
+                    ? new Color(1f, 0.97f, 0.88f, veilAlpha)
+                    : new Color(0.88f, 0.93f, 1f, veilAlpha);
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+                GUI.color = previous;
+            }
+
+            if (flare != null)
+                flare.Draw();
         }
 
         private static Vector3 SphereDirection(Vector4 puff)
@@ -643,7 +877,7 @@ namespace ProjectSundial
             // fraction of the view distance.
             float eyeDistance = Mathf.Max(1f, eye.magnitude);
             float burstRadius = visualRadius * VacuumSizeScale;
-            float shellRadius = Mathf.Max(burstRadius * 0.55f, Mathf.Min(eyeDistance * 0.075f, burstRadius * 6f));
+            float shellRadius = Mathf.Max(burstRadius * 0.55f, Mathf.Min(eyeDistance * 0.13f, burstRadius * 6f));
             float t = age;
 
             burst.Begin();
@@ -676,6 +910,16 @@ namespace ProjectSundial
             float ringRadius = shellRadius * VacuumRingReach * (1f - Mathf.Pow(1f - ringProgress, 2.4f));
             Color ring = Color.Lerp(new Color(0.78f, 0.88f, 1f), new Color(0.80f, 0.58f, 1f), Mathf.Clamp01(t / 14f));
             ring.a = 0.95f * (1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((t - 2f) / 30f))) * Mathf.Clamp01(t / 0.05f);
+            if (plasma != null)
+            {
+                // The shell rides the main ring: blue-white and hot at first, cooling toward violet.
+                float shellCool = Mathf.Clamp01(t / 14f);
+                float shellAlpha = 0.60f * (1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((t - 1f) / 22f))) * Mathf.Clamp01(t / 0.05f);
+                Color shellBody = Color.Lerp(new Color(0.55f, 0.72f, 1f), new Color(0.50f, 0.30f, 0.90f), shellCool);
+                Color shellRim = Color.Lerp(new Color(1f, 0.86f, 0.62f), new Color(0.85f, 0.70f, 1f), shellCool);
+                plasma.Draw(ringRadius, shellAlpha, eye, t, shellBody, shellRim);
+            }
+
             if (ringRadius > 1f)
                 burst.Billboard(Vector3.zero, ringRadius / SundialBurstQuads.RingPeak,
                     SundialBurstQuads.RingRegion, ring, right, up);
@@ -706,7 +950,7 @@ namespace ProjectSundial
                     continue;
 
                 float length = reach * (0.04f + 0.24f * Mathf.Sqrt(1f - travel));
-                Vector3 direction = SphereDirection(puff);
+                Vector3 direction = streakDirections[i];
                 Vector3 head = direction * headDistance;
                 Vector3 tail = direction * Mathf.Max(0f, headDistance - length);
                 Color heat = Color.Lerp(new Color(1f, 0.97f, 0.88f), new Color(1f, 0.55f, 0.18f), Mathf.Clamp01(life * 2f));
@@ -722,39 +966,32 @@ namespace ProjectSundial
             {
                 Vector4 puff = distribution[VacuumStreaks + i];
                 float spread = 1f - Mathf.Pow(1f - Mathf.Clamp01(t / VacuumDuration), 2f);
-                Vector3 position = SphereDirection(puff) * (shellRadius * 0.24f * (0.3f + 0.7f * puff.w) * spread);
+                Vector3 position = streakDirections[VacuumStreaks + i] * (shellRadius * 0.24f * (0.3f + 0.7f * puff.w) * spread);
                 Color wisp = Color.Lerp(new Color(1f, 0.62f, 0.30f), new Color(0.55f, 0.28f, 0.22f), Mathf.Clamp01(t / 9f));
                 wisp.a = 0.13f * wispFade;
                 burst.Billboard(position, shellRadius * (0.10f + 0.08f * puff.y) * (0.6f + 0.8f * spread),
                     SundialBurstQuads.GlowRegion, wisp, right, up);
             }
 
+            if (spaceExtras != null)
+                spaceExtras.Draw(burst, t, shellRadius, ringRadius, eyeDistance, eye, right, up);
+
             burst.End();
         }
 
         private int RenderFireball()
         {
-            float duration = CloudHandoffEnd;
-            if (age >= duration)
+            if (age >= CloudHandoffEnd)
                 return 0;
 
-            float timeToPeak = inAtmosphere ? FireballPeakTime : 2.5f;
             float radius = FireballVisualRadius();
-            float heat = Mathf.Clamp01((age - timeToPeak * 0.55f) / (duration - timeToPeak * 0.55f));
-            float fade = 1f - Mathf.Clamp01((age - timeToPeak) / (duration - timeToPeak));
-            float horizontal = radius;
-            float vertical = radius;
-            var center = Vector3.zero;
-            if (inAtmosphere)
-            {
-                float handoff = FireballToCloudBlend();
-                CloudCap cap = GetCloudCap();
-                center = Vector3.up * FireballCenterHeight(radius, cap.CenterHeight, handoff);
-                heat = FireballCooling();
-                horizontal = Mathf.Lerp(radius, cap.Radius * 0.93f, handoff);
-                vertical = Mathf.Lerp(radius, cap.Radius * 0.36f, handoff);
-                fade = 1f - handoff;
-            }
+            float handoff = FireballToCloudBlend();
+            CloudCap cap = GetCloudCap();
+            Vector3 center = Vector3.up * FireballCenterHeight(radius, cap.CenterHeight, handoff);
+            float heat = FireballCooling();
+            float horizontal = Mathf.Lerp(radius, cap.Radius * 0.93f, handoff);
+            float vertical = Mathf.Lerp(radius, cap.Radius * 0.36f, handoff);
+            float fade = 1f - handoff;
 
             // The halo gathers into the same volume as the growing smoke cap.
             var outerGlow = Color.Lerp(new Color(1f, 0.92f, 0.69f), new Color(0.95f, 0.60f, 0.28f), heat);
@@ -780,9 +1017,65 @@ namespace ProjectSundial
             return FirePuffs;
         }
 
+        // The cloud of an airburst: no stem and no flat cap, but a thick ring of smoke, a vortex ring,
+        // that rolls (up through the middle, out across the top, down the outside) while it rises and
+        // widens. It glows hot orange at first, then goes dark and dirty, then pale.
+        private int RenderAirburstCloud(int count, float weight)
+        {
+            float density = weight * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 4f) / 8f))
+                * (1f - Mathf.Clamp01((age - CloudFadeStart) / (CloudLife - CloudFadeStart)));
+            if (density <= 0f)
+                return count;
+
+            CloudCap cap = GetCloudCap();
+            float flowTime = Mathf.Max(0f, age - 5f);
+            float spread = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - CloudHandoffEnd) / (CloudGrowthTime * 0.7f)));
+            float majorRadius = cap.Radius * (0.60f + 0.22f * spread);
+            float minorRadius = cap.Radius * (0.25f - 0.04f * spread);
+            float centerHeight = cap.CenterHeight;
+            float heat = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 6f) / 34f));
+            var dark = new Color(0.40f, 0.31f, 0.28f);
+            var light = new Color(0.88f, 0.78f, 0.70f);
+            var pale = new Color(0.96f, 0.93f, 0.90f);
+
+            int total = CapPuffs + CrownPuffs;
+            for (int i = 0; i < total; i++)
+            {
+                Vector4 puff = distribution[FirePuffs + ColumnPuffs + i];
+                float azimuth = Mathf.Atan2(puff.z, puff.x) + flowTime * (0.020f + 0.020f * puff.y);
+                float roll = puff.y * 2f * Mathf.PI - flowTime * (0.30f + 0.10f * puff.w);
+                float lobe = 1f + 0.07f * Mathf.Sin(azimuth * 5f + flowTime * 0.15f);
+                float tube = minorRadius * (0.55f + 0.45f * Mathf.Sqrt(puff.w));
+                float cosRoll = Mathf.Cos(roll);
+                float sinRoll = Mathf.Sin(roll);
+                float ring = (majorRadius + tube * cosRoll) * lobe;
+                var position = new Vector3(Mathf.Cos(azimuth) * ring,
+                    centerHeight + tube * sinRoll * 0.85f, Mathf.Sin(azimuth) * ring);
+
+                // Lit and pale on top, dark on the inside and below.
+                float top = Mathf.Clamp01(0.5f + 0.5f * sinRoll);
+                Color color = Color.Lerp(dark, light, 0.25f + 0.55f * top);
+                color = Color.Lerp(color, pale, (1f - heat) * 0.4f);
+                color.a = density * (0.78f + 0.20f * puff.w);
+                float size = minorRadius * (0.42f + 0.30f * puff.w);
+                WritePuff(count++, position, size, color, puff.w * 360f + flowTime * 12f,
+                    heat * (0.35f + 0.60f * puff.y), Mathf.Clamp01(-sinRoll) * 0.6f);
+            }
+
+            return count;
+        }
+
         private int RenderAtmosphericCloud(int count)
         {
-            float density = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 8f) / 10f))
+            // Between a ground burst and an airburst the two clouds blend: the ring fades in as the
+            // mushroom fades out, so there is no sudden jump from one to the other.
+            float ringBlend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((airburst - 0.25f) / 0.5f));
+            if (ringBlend > 0.01f)
+                count = RenderAirburstCloud(count, ringBlend);
+            if (ringBlend > 0.99f)
+                return count;
+
+            float density = (1f - ringBlend) * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 8f) / 10f))
                 * (1f - Mathf.Clamp01((age - CloudFadeStart) / (CloudLife - CloudFadeStart)));
             if (density <= 0f)
                 return count;
@@ -793,7 +1086,7 @@ namespace ProjectSundial
             float capDepth = cap.Depth;
             float capBase = top - capDepth;
             float flowTime = Mathf.Max(0f, age - 5f);
-            float dustDensity = density * (1f - Mathf.Clamp01((age - 20f) / 20f));
+            float dustDensity = density * (1f - Mathf.Clamp01((age - 20f) / 20f)) * (1f - airburst);
             float outwardSpread = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - CloudHandoffEnd) / (CloudGrowthTime * 0.7f)));
             float emberFade = Mathf.Lerp(1f, 0.55f, Mathf.Clamp01((age - 10f) / 50f));
             var stemAlbedo = new Color(0.62f, 0.40f, 0.30f);
@@ -801,23 +1094,31 @@ namespace ProjectSundial
             var capAlbedo = new Color(1.00f, 0.98f, 0.94f);
             var undersideAlbedo = new Color(1.00f, 0.86f, 0.68f);
 
-            // Dark reddish stem with a flared foot and a collar where it meets the cap.
-            for (int i = 0; i < ColumnPuffs; i++)
+            // The dust on the ground (worked out above) stays; the cloud itself may be handed over.
+            density *= MushroomStrength();
+
+            // Dark reddish stem with a flared foot and a collar where it meets the cap. An airburst has
+            // no column of dust from the ground, so it has no stem at all: the fireball rises on its own
+            // and rolls into an open vortex ring.
+            float stemStart = 0f;
+            float stemStrength = 1f - airburst;
+            float stemThin = 1f;
+            for (int i = 0; i < ColumnPuffs && stemStrength > 0.02f; i++)
             {
                 Vector4 puff = distribution[FirePuffs + i];
                 float level = Mathf.Repeat((i + 0.5f) / ColumnPuffs + flowTime * (0.020f + 0.010f * puff.w), 1f);
                 float angle = Mathf.Atan2(puff.z, puff.x) + level * 1.6f + flowTime * 0.10f;
                 float foot = (1f - level) * (1f - level);
-                foot *= foot;
+                foot *= foot * (1f - airburst);
                 float collar = level * level * level;
                 collar *= collar;
                 float profile = 0.15f + 0.15f * foot + 0.07f * collar;
-                float spread = capRadius * profile * Mathf.Sqrt(puff.w);
+                float spread = capRadius * profile * stemThin * Mathf.Sqrt(puff.w);
                 float shear = capRadius * 0.03f * level * (Mathf.Sin(level * 8f - flowTime * 0.30f) + 1f);
                 var position = new Vector3(Mathf.Cos(angle) * spread + shear,
-                    (capBase + capDepth * 0.12f) * level, Mathf.Sin(angle) * spread);
+                    Mathf.Lerp(stemStart, capBase + capDepth * 0.12f, level), Mathf.Sin(angle) * spread);
                 Color color = Color.Lerp(stemAlbedo, stemTop, level * 0.4f);
-                color.a = density * (0.80f + 0.15f * Mathf.Sin(level * Mathf.PI));
+                color.a = density * stemStrength * (0.80f + 0.15f * Mathf.Sin(level * Mathf.PI));
                 float size = capRadius * (0.17f + 0.11f * puff.y + 0.08f * foot);
                 WritePuff(count++, position, size, color, puff.w * 360f + flowTime * 8f,
                     emberFade * (0.30f + 0.55f * puff.y), 0f);
@@ -849,7 +1150,7 @@ namespace ProjectSundial
             }
 
             // Flat-topped crown over the rim.
-            float crownDensity = density * Mathf.Clamp01((age - 10f) / 9f);
+            float crownDensity = density * Mathf.Clamp01((age - 10f) / 9f) * (1f - 0.9f * airburst);
             float crownRadius = capRadius * (0.62f + 0.22f * outwardSpread);
             for (int i = 0; i < CrownPuffs && crownDensity > 0f; i++)
             {
@@ -868,7 +1169,7 @@ namespace ProjectSundial
             }
 
             // Bright, warm-lit underside of the cap.
-            float underDensity = density * Mathf.Clamp01((age - 14f) / 10f);
+            float underDensity = density * Mathf.Clamp01((age - 14f) / 10f) * (1f - 0.6f * airburst);
             for (int i = 0; i < UndersidePuffs && underDensity > 0f; i++)
             {
                 Vector4 puff = distribution[FirePuffs + ColumnPuffs + CapPuffs + CrownPuffs + i];
@@ -889,7 +1190,7 @@ namespace ProjectSundial
             {
                 Vector4 puff = distribution[FirePuffs + ColumnPuffs + CapPuffs + CrownPuffs + UndersidePuffs + i];
                 float spread = capRadius * (0.12f + 0.30f * puff.w);
-                float height = capRadius * (0.010f + 0.030f * puff.y);
+                float height = capRadius * (0.010f + 0.030f * puff.y) - groundDrop;
                 var position = new Vector3(puff.x * spread, height, puff.z * spread);
                 var color = new Color(0.52f, 0.42f, 0.34f, dustDensity * (0.35f + 0.30f * puff.w));
                 WritePuff(count++, position, capRadius * (0.07f + 0.08f * puff.y), color, puff.y * 360f, 0f, 0f);
@@ -921,14 +1222,22 @@ namespace ProjectSundial
                 glow.Release();
             if (burst != null)
                 burst.Release();
+            if (plasma != null)
+                plasma.Release();
+            if (condensation != null)
+                condensation.Release();
+            if (airShock != null)
+                airShock.Release();
+            if (sound != null)
+                sound.Release();
+            if (airExtras != null)
+                airExtras.Release();
+            if (extraDustMaterial != null)
+                Destroy(extraDustMaterial);
             if (burstMaterial != null)
                 Destroy(burstMaterial);
-            if (burstTexture != null)
-                Destroy(burstTexture);
             if (glowMaterial != null)
                 Destroy(glowMaterial);
-            if (glowTexture != null)
-                Destroy(glowTexture);
             if (cloudMaterial != null)
                 Destroy(cloudMaterial);
             if (shockFront != null)

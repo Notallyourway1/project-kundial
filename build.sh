@@ -15,7 +15,7 @@ if ! command -v "$compiler" >/dev/null 2>&1; then
     exit 1
 fi
 
-for assembly in mscorlib System Assembly-CSharp UnityEngine.CoreModule UnityEngine.IMGUIModule UnityEngine.PhysicsModule UnityEngine.UI; do
+for assembly in mscorlib System Assembly-CSharp UnityEngine.CoreModule UnityEngine.AudioModule UnityEngine.IMGUIModule UnityEngine.PhysicsModule UnityEngine.UI; do
     if [ ! -f "$managed/$assembly.dll" ]; then
         printf 'Missing assembly %s.dll in %s\n' "$assembly" "$managed" >&2
         exit 1
@@ -29,8 +29,20 @@ mkdir -p "$(dirname "$output")"
     -r:"$managed/System.dll" \
     -r:"$managed/Assembly-CSharp.dll" \
     -r:"$managed/UnityEngine.CoreModule.dll" \
+    -r:"$managed/UnityEngine.AudioModule.dll" \
     -r:"$managed/UnityEngine.IMGUIModule.dll" \
     -r:"$managed/UnityEngine.PhysicsModule.dll" \
     -r:"$managed/UnityEngine.UI.dll" \
     -out:"$output" "$project"/Source/*.cs
 printf 'Built %s\n' "$output"
+
+# The optional cloud add-on. It reaches the cloud mod by reflection, so no cloud mod is needed.
+clouds="$(dirname "$output")/ProjectSundialClouds.dll"
+"$compiler" -nologo -langversion:6 -target:library -optimize+ -nostdlib \
+    -r:"$managed/mscorlib.dll" \
+    -r:"$managed/System.dll" \
+    -r:"$managed/Assembly-CSharp.dll" \
+    -r:"$managed/UnityEngine.CoreModule.dll" \
+    -r:"$output" \
+    -out:"$clouds" "$project"/SourceClouds/*.cs
+printf 'Built %s\n' "$clouds"

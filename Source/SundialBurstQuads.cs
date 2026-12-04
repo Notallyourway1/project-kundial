@@ -11,7 +11,13 @@ namespace ProjectSundial
         // Regions of the procedural atlas made by CreateAtlas.
         internal static readonly Rect GlowRegion = new Rect(0f, 0.5f, 0.5f, 0.5f);
         internal static readonly Rect RingRegion = new Rect(0.5f, 0.5f, 0.5f, 0.5f);
-        internal static readonly Rect StreakRegion = new Rect(0f, 0f, 1f, 0.5f);
+        private static readonly Rect StreakRegion = new Rect(0f, 0f, 1f, 0.5f);
+
+        // Below this a colour rounds to no alpha at all, and the quad would only cost fill rate.
+        private const float Invisible = 1f / 255f;
+
+        // A point in the atlas that is fully opaque, for shapes that take their look from vertex colours.
+        internal static readonly Vector2 SolidUv = new Vector2(0.25f, 0.75f);
 
         // The ring in the atlas peaks at this fraction of the quad's half-size.
         internal const float RingPeak = 0.90f;
@@ -23,6 +29,7 @@ namespace ProjectSundial
         private readonly Mesh mesh;
         private readonly MeshRenderer renderer;
         private int count;
+        private int previousCount;
 
         internal SundialBurstQuads(Transform parent, Material material, int capacity)
         {
@@ -83,7 +90,7 @@ namespace ProjectSundial
         internal void Streak(Vector3 tail, Vector3 head, float halfWidth, Vector3 eye, Color color)
         {
             Vector3 axis = head - tail;
-            if (axis.sqrMagnitude < 1e-4f)
+            if (color.a < Invisible || axis.sqrMagnitude < 1e-4f)
                 return;
 
             Vector3 side = Vector3.Cross(axis, eye - (head + tail) * 0.5f);
@@ -114,7 +121,7 @@ namespace ProjectSundial
 
         private void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Rect r, Color color)
         {
-            if (count >= capacity)
+            if (count >= capacity || color.a < Invisible)
                 return;
 
             int v = count * 4;
@@ -136,8 +143,16 @@ namespace ProjectSundial
 
         internal void End()
         {
-            // Collapse the unused quads so they draw nothing.
-            for (int v = count * 4; v < vertices.Length; v++)
+            // Nothing drawn now or last frame: leave the mesh alone.
+            if (count == 0 && previousCount == 0)
+            {
+                renderer.enabled = false;
+                return;
+            }
+
+            // Collapse the quads that were drawn last frame and not this one, so they draw nothing.
+            // Quads past that were already collapsed.
+            for (int v = count * 4; v < previousCount * 4; v++)
             {
                 vertices[v] = Vector3.zero;
                 colors[v] = new Color32(0, 0, 0, 0);
@@ -148,6 +163,7 @@ namespace ProjectSundial
             mesh.colors32 = colors;
             mesh.RecalculateBounds();
             renderer.enabled = count > 0;
+            previousCount = count;
         }
 
         internal void Release()
@@ -155,14 +171,33 @@ namespace ProjectSundial
             Object.Destroy(mesh);
         }
 
+        private static Texture2D sharedAtlas;
+
+        // The atlas is the same for every burst, so it is made once and kept for the whole session.
+        internal static Texture2D SharedAtlas()
+        {
+            if (sharedAtlas == null)
+                sharedAtlas = CreateAtlas();
+            return sharedAtlas;
+        }
+
         // One 256x256 white texture whose alpha holds three shapes: a soft glow (top left), a thin
         // ring with a faint interior haze (top right) and a streak that is brightest at its head (bottom).
-        internal static Texture2D CreateAtlas()
+        private static Texture2D CreateAtlas()
         {
             const int size = 256;
             const int half = size / 2;
             var texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
             var pixels = new Color32[size * size];
+
+            // The ragged edge of the ring depends only on the angle, so work it out once per angle.
+            const int steps = 720;
+            var raggedByAngle = new float[steps + 1];
+            for (int i = 0; i <= steps; i++)
+            {
+                float a = Mathf.PI * 2f * i / steps - Mathf.PI;
+                raggedByAngle[i] = 0.80f + 0.40f * Mathf.PerlinNoise(4f + 2.6f * Mathf.Cos(a), 4f + 2.6f * Mathf.Sin(a));
+            }
 
             for (int y = 0; y < size; y++)
             {
@@ -183,8 +218,7 @@ namespace ProjectSundial
                         else
                         {
                             float angle = Mathf.Atan2(dy, dx);
-                            float ragged = 0.80f + 0.40f * Mathf.PerlinNoise(
-                                4f + 2.6f * Mathf.Cos(angle), 4f + 2.6f * Mathf.Sin(angle));
+                            float ragged = raggedByAngle[(int)((angle + Mathf.PI) * (steps / (2f * Mathf.PI)) + 0.5f)];
                             float inner = (d - RingPeak) / 0.050f;
                             float outer = (d - RingPeak) / 0.022f;
                             float band = Mathf.Exp(-(d < RingPeak ? inner * inner : outer * outer));

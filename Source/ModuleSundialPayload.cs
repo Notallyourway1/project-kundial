@@ -2,8 +2,8 @@ using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
-[assembly: AssemblyVersion("0.8.2.0")]
-[assembly: KSPAssembly("ProjectSundial", 0, 8)]
+[assembly: AssemblyVersion("0.9.0.0")]
+[assembly: KSPAssembly("ProjectSundial", 0, 9)]
 
 namespace ProjectSundial
 {
@@ -24,6 +24,8 @@ namespace ProjectSundial
 
         [KSPField(isPersistant = true)] public bool armed;
         [KSPField(isPersistant = true)] public double detonationTime = -1d;
+        // The vessel the payload was armed on. A new launch gets a new vessel id, a reload does not.
+        [KSPField(isPersistant = true)] public string armedVessel = "";
 
         [KSPField(guiActive = true, guiName = "Sundial")]
         public string status = "Safe";
@@ -33,10 +35,29 @@ namespace ProjectSundial
             UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.Editor)]
         public bool cage;
 
+        [KSPField(isPersistant = true, guiActive = true, guiActiveEditor = true, guiName = "Lens flare"),
+            UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.All)]
+        public bool lensFlare = true;
+
+        [KSPField(isPersistant = true, guiActive = true, guiActiveEditor = true, guiName = "Blast sound"),
+            UI_Toggle(disabledText = "Off", enabledText = "On", scene = UI_Scene.All)]
+        public bool blastSound = true;
+
+        // How many sparks, chunks and puffs the extra effects use, and how finely the smoke blobs of
+        // the cloud are drawn: Low, Medium or High.
+        [KSPField(isPersistant = true, guiActive = true, guiActiveEditor = true, guiName = "Effect detail"),
+            UI_ChooseOption(options = new[] { "Low", "Medium", "High" }, scene = UI_Scene.All)]
+        public string effectDetail = "High";
+
         [KSPField] public float cageMass = 3f;
         [KSPField] public float cageCost = 2500f;
 
         private static readonly RaycastHit[] ShieldHits = new RaycastHit[256];
+
+        // The effects spawned during the current frame, so that a cluster of payloads going off
+        // together draws one effect rather than a stack of identical ones.
+        private static readonly List<SundialDetonationEffect> FrameEffects = new List<SundialDetonationEffect>();
+        private static int frameOfEffects = -1;
 
         private bool detonated;
         private int displayedSeconds = -1;
@@ -60,9 +81,30 @@ namespace ProjectSundial
         {
             base.OnStart(state);
             if (HighLogic.LoadedSceneIsFlight)
+            {
+                DropStaleCountdown();
                 RefreshControls();
+            }
             if (HighLogic.LoadedSceneIsFlight || HighLogic.LoadedSceneIsEditor)
                 SundialCage.Attach(this);
+        }
+
+        // A fresh launch never starts armed. This clears an arm or countdown left over in a craft
+        // file or an old save, so the payload cannot go off the moment the vessel appears.
+        private void DropStaleCountdown()
+        {
+            if (vessel == null || vessel.situation != Vessel.Situations.PRELAUNCH || vessel.missionTime > 1d)
+                return;
+
+            // Armed on this very vessel: a quickload or a return to the pad, not a new launch. (A
+            // craft waiting on the pad keeps a mission time of zero, so the test above cannot tell.)
+            if (armedVessel == vessel.id.ToString())
+                return;
+
+            if (armed || CountingDown)
+                Debug.LogWarning("[ProjectSundial] Cleared an arm/countdown carried over onto a new launch.");
+            armed = false;
+            detonationTime = -1d;
         }
 
         public float GetModuleMass(float defaultMass, ModifierStagingSituation sit) => cage ? cageMass : 0f;
@@ -102,6 +144,7 @@ namespace ProjectSundial
                 return;
 
             armed = true;
+            armedVessel = vessel.id.ToString();
             RefreshControls();
         }
 
@@ -120,6 +163,8 @@ namespace ProjectSundial
             }
 
             detonationTime = Planetarium.GetUniversalTime() + countdownSeconds;
+            // Again here, in case the payload moved to another vessel after it was armed.
+            armedVessel = vessel.id.ToString();
             RefreshControls();
             ScreenMessages.PostScreenMessage(
                 $"Sundial countdown started ({countdownSeconds:0} s).",
@@ -205,6 +250,37 @@ namespace ProjectSundial
             return false;
         }
 
+        // A vessel destroyed whole skips what KSP does when a part explodes: with "Missing crews
+        // respawn" on, the dead are only missing, and return later.
+        private static void LetRespawn(List<ProtoCrewMember> crew)
+        {
+            if (!HighLogic.CurrentGame.Parameters.Difficulty.MissingCrewsRespawn)
+                return;
+
+            // -1 asks for the game's usual respawn delay.
+            foreach (ProtoCrewMember kerbal in crew)
+                kerbal.StartRespawnPeriod(-1d);
+        }
+
+        // An effect already spawned this frame close enough to center to stand for this burst too.
+        private SundialDetonationEffect EffectAt(Vector3 center)
+        {
+            if (frameOfEffects != Time.frameCount)
+            {
+                frameOfEffects = Time.frameCount;
+                FrameEffects.Clear();
+            }
+
+            float near = fireballRadius * 0.1f;
+            foreach (SundialDetonationEffect existing in FrameEffects)
+            {
+                if (existing != null && (existing.transform.position - center).sqrMagnitude < near * near)
+                    return existing;
+            }
+
+            return null;
+        }
+
         private void Detonate()
         {
             if (detonated || vessel == null)
@@ -255,34 +331,52 @@ namespace ProjectSundial
                 }
             }
 
-            // Vessels outside physics range are not simulated part by part, so out to the full vacuum
-            // radius each one is destroyed whole, unless the planet is in the way. There is no
-            // line-of-sight check for these because their colliders do not exist.
+            // Vessels outside physics range are not simulated part by part (for a landed or orbiting
+            // craft that starts only a few hundred metres away), so each one within reach is destroyed
+            // whole. In vacuum the planet can be in the way. There is no line-of-sight check between
+            // parts for these.
             var distantVessels = new List<Vessel>();
-            if (vacuum)
+            foreach (Vessel candidate in FlightGlobals.Vessels)
             {
-                foreach (Vessel candidate in FlightGlobals.Vessels)
-                {
-                    if (candidate == null || candidate == vessel || candidate.mainBody != body
-                        || candidate.state == Vessel.State.DEAD || (candidate.loaded && !candidate.packed)
-                        || candidate.vesselType == VesselType.Flag || candidate.vesselType == VesselType.SpaceObject)
-                        continue;
+                if (candidate == null || candidate == vessel || candidate.mainBody != body
+                    || candidate.state == Vessel.State.DEAD || (candidate.loaded && !candidate.packed)
+                    || candidate.vesselType == VesselType.Flag || candidate.vesselType == VesselType.SpaceObject)
+                    continue;
 
-                    Vector3d position = candidate.GetWorldPos3D();
-                    if ((position - (Vector3d)center).sqrMagnitude > reachSquared)
-                        continue;
-                    if (BlockedByPlanet(body, (Vector3d)center, position))
-                        continue;
+                Vector3d position = candidate.GetWorldPos3D();
+                if ((position - (Vector3d)center).sqrMagnitude > reachSquared)
+                    continue;
+                if (vacuum && BlockedByPlanet(body, (Vector3d)center, position))
+                    continue;
 
-                    distantVessels.Add(candidate);
-                }
+                watchedVesselHit |= candidate == watchedVessel;
+                distantVessels.Add(candidate);
             }
+
+            Debug.Log($"[ProjectSundial] Detonating at {body.GetAltitude(center):0} m over {body.bodyName} " +
+                $"(vacuum: {vacuum}): {targets.Count} parts, {chained.Count} other payloads, {distantVessels.Count} distant vessels.");
 
             if (watchedVesselHit)
                 SundialCameraZoom.Preserve();
 
             // Spawn the burst first so the camera can be pinned to it before its vessel is destroyed.
-            SundialDetonationEffect effect = SundialDetonationEffect.Spawn(center, body, visualRadius, fireballRadius);
+            // A problem in the visual effect must never stop the payload from doing its damage.
+            SundialDetonationEffect effect = null;
+            try
+            {
+                effect = EffectAt(center);
+                if (effect == null)
+                {
+                    effect = SundialDetonationEffect.Spawn(center, body, visualRadius, fireballRadius, lensFlare,
+                        blastSound, effectDetail == "Low" ? 0.35f : effectDetail == "Medium" ? 0.7f : 1f);
+                    if (effect != null)
+                        FrameEffects.Add(effect);
+                }
+            }
+            catch (System.Exception error)
+            {
+                Debug.LogError("[ProjectSundial] The detonation effect failed: " + error);
+            }
             if (effect != null && watchedVessel != null && watchedVessel == vessel)
                 SundialCameraHold.Pin(effect.transform);
 
@@ -300,8 +394,14 @@ namespace ProjectSundial
                 {
                     if (far != null && far.state != Vessel.State.DEAD)
                     {
+                        // A copy, because the vessel's own list changes as it dies.
+                        var crew = new List<ProtoCrewMember>(far.GetVesselCrew());
+                        // Die() records the crew's death only for an unloaded vessel.
+                        if (far.loaded)
+                            far.MurderCrew();
                         far.Die();
                         destroyedDistant++;
+                        LetRespawn(crew);
                     }
                 }
                 catch (System.Exception error)
@@ -312,7 +412,7 @@ namespace ProjectSundial
 
             string message = vacuum ? "Sundial detonated in vacuum" : "Sundial detonated";
             if (destroyedDistant > 0)
-                message += " (" + destroyedDistant + " distant vessel" + (destroyedDistant == 1 ? "" : "s") + " destroyed)";
+                message += " (" + destroyedDistant + " more vessel" + (destroyedDistant == 1 ? "" : "s") + " destroyed)";
             ScreenMessages.PostScreenMessage(message, 4f, ScreenMessageStyle.UPPER_CENTER);
 
             foreach (ModuleSundialPayload other in chained)

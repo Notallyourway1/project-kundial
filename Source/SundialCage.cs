@@ -29,6 +29,12 @@ namespace ProjectSundial
 
         private ModuleSundialPayload module;
         private GameObject frame;
+        private MeshCollider frameCollider;
+        private int ignoredParts = -1;
+        private Vessel ignoredVessel;
+        private bool wasPacked;
+        // Every cage collides with the same prism.
+        private static Mesh prism;
 
         internal static void Attach(ModuleSundialPayload owner)
         {
@@ -43,6 +49,7 @@ namespace ProjectSundial
             if (existing != null)
             {
                 existing.module = owner;
+                existing.Adopt();
                 return;
             }
 
@@ -72,6 +79,28 @@ namespace ProjectSundial
             var cage = root.AddComponent<SundialCage>();
             cage.module = owner;
             cage.Build(root, material);
+        }
+
+        // A copied part (symmetry, alt-click) brings the cage objects along, but not this script's
+        // references to them, so find them again.
+        private void Adopt()
+        {
+            if (frame != null)
+                return;
+
+            Transform child = transform.Find("Sundial cage frame");
+            if (child == null)
+                return;
+
+            frame = child.gameObject;
+            frameCollider = frame.GetComponent<MeshCollider>();
+
+            // The mesh still belongs to the original, which destroys it when it goes: take a copy.
+            var filter = frame.GetComponent<MeshFilter>();
+            if (filter != null && filter.sharedMesh != null)
+                filter.sharedMesh = Instantiate(filter.sharedMesh);
+
+            frame.SetActive(module != null && module.cage);
         }
 
         private void Build(GameObject root, Material material)
@@ -134,8 +163,11 @@ namespace ProjectSundial
             meshRenderer.receiveShadows = true;
 
             var collider = frame.AddComponent<MeshCollider>();
-            collider.sharedMesh = BuildCollisionPrism();
+            if (prism == null)
+                prism = BuildCollisionPrism();
+            collider.sharedMesh = prism;
             collider.convex = true;
+            frameCollider = collider;
 
             frame.SetActive(module != null && module.cage);
         }
@@ -147,7 +179,49 @@ namespace ProjectSundial
 
             bool wanted = module.cage;
             if (frame.activeSelf != wanted)
+            {
                 frame.SetActive(wanted);
+                ignoredParts = -1;
+            }
+
+            if (wanted)
+                IgnoreOwnVessel();
+        }
+
+        // In flight the frame must never push against the rest of its own vessel, so the rocket cannot
+        // be shoved apart on the pad by its own cage. It still collides with the ground and other craft.
+        private void IgnoreOwnVessel()
+        {
+            if (frameCollider == null || !HighLogic.LoadedSceneIsFlight)
+                return;
+
+            Vessel owner = module.vessel;
+            if (owner == null || owner.parts == null)
+                return;
+
+            // Apply the pairs again after packing or unpacking, in case physics dropped them.
+            if (owner.packed != wasPacked)
+            {
+                wasPacked = owner.packed;
+                ignoredParts = -1;
+            }
+
+            if (owner == ignoredVessel && owner.parts.Count == ignoredParts)
+                return;
+
+            ignoredVessel = owner;
+            ignoredParts = owner.parts.Count;
+            foreach (Part other in owner.parts)
+            {
+                if (other == null)
+                    continue;
+
+                foreach (Collider collider in other.GetComponentsInChildren<Collider>(true))
+                {
+                    if (collider != null && collider != frameCollider)
+                        Physics.IgnoreCollision(frameCollider, collider, true);
+                }
+            }
         }
 
         private void OnDestroy()

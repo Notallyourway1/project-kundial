@@ -1,10 +1,10 @@
-# Project Kundial v0.5
+# Project Kundial v0.6
 
-Project Sundial Payload is a standalone part for Kerbal Space Program 1.12.x. The v0.5 release contains the v0.8.2 plugin. The source and changelog use the plugin version.
+Project Sundial Payload is a standalone part for Kerbal Space Program 1.12.x, with an optional add-on for volumetric clouds. The v0.6 release contains the v0.9.0 plugin. The source and changelog use the plugin version.
 
 ## Attaching and the structural cage
 
-The payload has a stack node at its bottom (size 2) and one at its nose, and it can attach to the side of other parts and take parts on its own side. In the VAB, right-click the payload and set **Structural cage** to **On** to wrap the casing in a yellow steel frame. The cage adds 3 tonnes and 2,500 funds (`cageMass` and `cageCost` in `Sundial.cfg`), parts attached to the side sit on its outside, and it is destroyed with the payload. It is purely a visual and attachment option and does not change the blast.
+The payload has a stack node at its bottom (size 2) and one at its nose, and it can attach to the side of other parts and take parts on its own side. In the VAB, right-click the payload and set **Structural cage** to **On** to wrap the casing in a yellow steel frame. The cage adds 3 tonnes and 2,500 funds (`cageMass` and `cageCost`), parts attached to the side sit on its outside, and it is destroyed with the payload. It is purely a visual and attachment option and does not change the blast.
 
 ## Historical background
 
@@ -14,7 +14,7 @@ The ribbed casing is a fictional depiction for KSP. The part's dimensions, mass,
 
 ## Install or upgrade
 
-1. Quit KSP and extract the [ready-to-install ZIP](https://notallyourway1.github.io/project-kundial/downloads/project-kundial-v0.5.zip). It includes the compiled plugin. If you downloaded the source ZIP, [build the plugin](#building) first.
+1. Quit KSP and extract the [ready-to-install ZIP](https://notallyourway1.github.io/project-kundial/downloads/project-kundial-v0.6.zip). It includes the compiled plugins. If you downloaded the source ZIP, [build the plugins](#building) first.
 2. Open the KSP folder that contains your existing `GameData` folder.
 3. Copy the archive's `GameData/ProjectSundial` folder into your existing `GameData`. If your file manager asks, replace the old `ProjectSundial` folder. The DLL should be at `GameData/ProjectSundial/Plugins/ProjectSundial.dll`.
 4. Start KSP and find **Project Sundial Payload** under **Utility** or search for **Sundial**. Career and Science modes unlock it with Heavy Rocketry. The v0.1 part identifier is retained for existing craft and saves.
@@ -23,11 +23,49 @@ If the part shows up in KSP but has no activation buttons in flight, check the D
 
 ## Fly a test
 
-The 24-tonne KSP part is 11 m long and tapers from a 3.75 m body to a 2.5 m stack mount. Existing craft retain their part but may need a larger fairing and more lift capacity. Add a stock decoupler if you want to release it in flight. On an uncrewed Sandbox test craft, right-click the payload, select **Arm Sundial**, then **Start Detonation Countdown**. The fuse runs for 10 seconds of game time. **Disarm / Cancel Countdown** returns it to Safe. The editor's Action Groups tab offers the same controls.
+The 24-tonne KSP part is 11 m long and tapers from a 3.75 m body to a 2.5 m stack mount. Add a stock decoupler if you want to release it in flight. On an uncrewed Sandbox test craft, right-click the payload, select **Arm Sundial**, then **Start Detonation Countdown**. The fuse runs for 10 seconds of game time. **Disarm / Cancel Countdown** returns it to Safe. The same actions are available for action groups.
 
-In an atmosphere, a bright textured core and its own soft halo form a fireball with a **2.8 km visual radius** (5.6 km across, scaled to Kerbin). The fireball swells from the initial flash and slows as it grows. Its surface churns and cools from white to gold-orange, with bright cream veins running across it and a soft, shifting halo. A burst close to the camera opens with a white-out flash. Smoke fades in after the fireball peaks. The hot center rises into a broad, flat-topped mushroom cap of cream billows lit by the sun, with cool blue-grey shading, glowing orange patches, a bright warm underside and a dark reddish stem that flares at its base. Animated 3D billows build the crown, rolling rim, underside and smoke column, while a low dust skirt and a pale shock front spread outward. The front follows the planet’s curvature with a raised, uneven crest and a broad, diffuse dust wake. The front travels up to about 36 km over 95 seconds, starting fast and slowing as it spreads, with a tall condensation wall, a trailing second crest and a dust wall that is lit orange at first and cools to tan, and it gives the flight camera a brief shake when it passes your viewpoint. The shake is weaker at higher altitudes and longer distances. For a sea-level burst on stock Kerbin, the cloud tops out near **11 km**, with a cap that fans out to roughly **27.5 km across**, about two and a half times as wide as the cloud is tall. The height is capped to 90% of the atmosphere remaining above the burst. The cloud and smoke last about 80 seconds and the whole effect about 100. A white flash tints the sky and briefly lifts the ambient light, a faint shimmering shell of hot air surrounds the fireball while it cools, and a warm light rides the crest of the shock front. A detonation above the atmosphere looks completely different: there is no fireball dome, ground shock front or mushroom cloud. You see a white flash and bloom, two thin shock rings that reach about 45% farther than the debris shell, expand over 9 and 11 seconds and fade over about 30 seconds, 56 streaks of hot debris that cool from white to red, a few thin lingering wisps, a glow on the air and ground below the burst and a brief camera jolt when the camera is close. The burst keeps a minimum size on screen so it stays readable from far away, and the whole effect lasts 42 seconds. Watch the effects in flight view. Sundial temporarily widens the stock destruction-camera zoom limits to include your selected distance when the craft you are viewing is hit.
+A new launch always starts Safe. Reloading, or returning to the same craft on the pad, keeps it armed and counting. If the fuse expires while the payload is packed or unloaded, detonation waits until its physics resume, so returning to such a craft sets it off.
 
-In an atmosphere, the damage reaches parts within 2.2 km on same-body vessels with active physics, including the launch vehicle if it remains in range. Above the atmosphere (or on a body with none), there is no blast wave to absorb the X-rays, so the damage reaches **100 km**. Parts in physics range (normally about 2.5 km, more if you extended the loading distances) beyond 2.2 km are only destroyed if no other part blocks the straight line from the burst to them. Terrain close to the burst does not shield. Vessels outside physics range, including unloaded ones, are destroyed whole anywhere within 100 km unless the planet itself is between them and the burst; they get no line-of-sight check. Flags and asteroids are spared, and the detonation message says how many distant vessels were destroyed. `vacuumBlastRadius` and `vacuumShielding` in the part config control this. Other Sundial payloads inside that radius detonate with their own effect. The timer persists across quicksaves and vessel switches. If the fuse expires while the payload is packed or unloaded, detonation waits until its physics resume.
+Right-click options also turn the **Lens flare** and **Blast sound** on or off, and set **Effect detail** to Low, Medium or High (default). Lower settings use fewer sparks and puffs and coarser smoke.
+
+## What happens
+
+### In an atmosphere
+
+A flash, then a fireball **2.8 km in radius**, a sound that arrives after a delay, and a shock wave that travels up to about **36 km in 35 seconds**, starting fast, with a tremor as it passes the flight camera. A burst near the ground raises a mushroom cloud, about **11 km high and 27.5 km across** on stock Kerbin, with a glowing crater, ejecta, scorched ground and fallout. A burst well clear of the ground makes a rolling ring cloud with no stem, and a ring on the ground where the wave arrives. The cloud and smoke last about 80 seconds.
+
+**Damage:** everything within 2.2 km. Parts are destroyed one by one where KSP is simulating them. Craft it is not simulating (for a landed or orbiting craft that starts a few hundred metres from you) are destroyed whole, with their crew; flags, asteroids and comets that are not being simulated are left alone. The blast itself does not damage buildings.
+
+### Above the atmosphere, or on a body without one
+
+No fireball or mushroom cloud: a white flash and bloom, two shock rings, a plasma shell, streaks and sparks of cooling debris, over about 42 seconds.
+
+**Damage:** up to **100 km** (`vacuumBlastRadius`). Beyond 2.2 km, a simulated part is spared if another part blocks the straight line from the burst to it (`vacuumShielding`). Craft that KSP is not simulating are destroyed whole unless the planet is in the way, with the same exceptions as above.
+
+Crew lost either way follow your **Missing crews respawn** setting. Other Sundial payloads that are being simulated and are inside the radius detonate too; payloads going off together within 280 m of each other share one visual effect.
+
+## Optional cloud add-on
+
+`ProjectSundialClouds.dll` does nothing unless a volumetric cloud mod is installed. Delete it if you do not want it.
+
+| Feature | Needs |
+| --- | --- |
+| The shock wave clears a hole in the clouds | Volumetric clouds with a cloud painter |
+| Volumetric mushroom cloud (prototype; Kerbin, burst on or near the ground, ground no higher than 1.5 km) | Blackrack's True Volumetric Clouds V5 and ModuleManager |
+| Push for the older particle-style clouds (experimental) | Particle cloud layers from EVE configs |
+
+The original clouds return when you leave the flight scene. Settings are in `GameData/ProjectSundial/SundialClouds.cfg`:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | true | Master switch for the add-on |
+| `volumetricMushroom` | true | Draw the mushroom with the volumetric renderer |
+| `particlePush` | true | Push particle-style clouds |
+| `clearRadiusFraction` | 0.65 | Size of the hole, as a share of the shock wave's range |
+| `clearStrength` | 0.55 | How thoroughly clouds are cleared (0 to 1) |
+| `rimStrength` | 0.04 | Cloud heaped ahead of the wave (0 turns it off) |
+| `updateInterval` | 0.2 | Seconds between repaints; raise it if the frame rate drops |
 
 ## Sources and credits
 
@@ -36,9 +74,11 @@ In an atmosphere, the damage reaches parts within 2.2 km on same-body vessels wi
 - U.S. Department of Energy, [Decision and Order on Sundial records](https://www.energy.gov/oha/articles/fic-15-0005-matter-alex-wellerstein), on the partial release of Sundial and related project records.
 - taniwha, [io_object_mu](https://github.com/taniwha/io_object_mu), used to export and verify the KSP model.
 
-The source ZIP includes the part assets and build scripts. Build `ProjectSundial.dll` before installing. The mod requires no DLC or other mods.
+The source ZIP includes the part assets and build scripts. Build the plugins before installing. The part requires no DLC or other mods.
 
 ## Building
+
+Both scripts write `ProjectSundial.dll` and the optional `ProjectSundialClouds.dll` to `GameData/ProjectSundial/Plugins`. The add-on needs no cloud mod to build.
 
 ### Windows
 
@@ -50,7 +90,7 @@ The source ZIP includes the part assets and build scripts. Build `ProjectSundial
 build-windows.cmd "C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program\KSP_x64_Data\Managed"
 ```
 
-Use the folder containing `Assembly-CSharp.dll`. Some installations use `KSP_Data\Managed`. The script writes `GameData\ProjectSundial\Plugins\ProjectSundial.dll`. Then follow the [install steps](#install-or-upgrade) to copy the full mod folder into KSP.
+Use the folder containing `Assembly-CSharp.dll`. Some installations use `KSP_Data\Managed`. Then follow the [install steps](#install-or-upgrade) to copy the full mod folder into KSP.
 
 ### macOS and Linux
 
@@ -63,6 +103,16 @@ sh build.sh "/path/to/KSP.app/Contents/Resources/Data/Managed"
 On Linux, pass the Managed directory under `KSP_Data` or `KSP_x64_Data`, depending on your install.
 
 Run `Source/BuildCasing.py ASSET_DIRECTORY FONT.ttf` with Pillow installed and the io_object_mu project’s `mu.py` on the Python module path to regenerate the casing assets.
+
+## Changes in v0.9.0
+
+- New: lens flare, blast sound and effect detail options; sparks, ground glow, ejecta, scorch and other extra effects.
+- The air shock wave is much faster (36 km in 35 s, was 95 s). Fallout under the mushroom cap looks softer.
+- New optional add-on, `ProjectSundialClouds.dll`: the shock wave pushes volumetric clouds, with a prototype volumetric mushroom and an experimental particle cloud push.
+- Damage: craft near the burst that KSP was not simulating are now destroyed in the atmosphere too, and crew of craft destroyed whole are recorded and respawn according to your setting.
+- Fixed: an arm or countdown being cleared by reloading on the pad; the cloud mesh exceeding Unity's 16-bit vertex limit; copied cages losing their frame; the scene staying brightened after overlapping bursts; late camera shake after leaving the map view; the sound running on while paused.
+- Less work per frame, and clustered payloads share one effect.
+- Testing: space, ground and mid-height bursts were run in game on an earlier build of this version. The volumetric mushroom, the particle push and the final rounds of fixes have not been run in game.
 
 ## Changes in v0.8.2
 
